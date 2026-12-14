@@ -1,0 +1,33 @@
+[server]
+maxUploadSize = 200
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#0F5C5E"
+backgroundColor = "#F4F5F3"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#161B22"
+borderColor = "#CFD5CD"
+redColor = "#B42318"
+orangeColor = "#9A3412"
+greenColor = "#166534"
+blueColor = "#1D4ED8"
+font = "'Plus Jakarta Sans':https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+headingFont = "'Plus Jakarta Sans':https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+codeFont = "'IBM Plex Mono':https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap"
+baseFontSize = 15
+baseRadius = "8px"
+buttonRadius = "8px"
+showWidgetBorder = true
+showSidebarBorder = true
+linkUnderline = false
+
+[theme.sidebar]
+backgroundColor = "#EAECE8"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#161B22"
+borderColor = "#CFD5CD"
+primaryColor = "#0F5C5E"
