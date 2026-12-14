@@ -36,7 +36,7 @@ st.set_page_config(
     page_title="Road Damage Inspection | Smart City Monitor",
     page_icon=":material/add_road:",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 CSS_PATH = Path(__file__).resolve().parent / "assets" / "style.css"
@@ -584,12 +584,19 @@ def render_live_mode(
     facing = st.session_state["opencv_facing"]
     next_facing = "Depan" if facing == "Belakang" else "Belakang"
 
+    if not has_local_cam:
+        st.info(
+            "Mode Live Webcam (OpenCV) hanya berjalan saat aplikasi dijalankan lokal di PC yang memiliki webcam. "
+            "Saat diakses melalui hosting web atau HP, gunakan tab Foto Instan (Browser) di atas.",
+            icon=":material/info:",
+        )
+
     with st.container(horizontal=True, vertical_alignment="center"):
         if st.button(
             "Start Camera",
             type="primary",
             icon=":material/videocam:",
-            disabled=st.session_state["camera_running"],
+            disabled=st.session_state["camera_running"] or not has_local_cam,
             key="btn_start_camera",
         ):
             st.session_state["camera_running"] = True

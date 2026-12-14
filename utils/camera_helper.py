@@ -25,6 +25,7 @@ _CAMERA_CSS = """
 .cam-wrap {
   font-family: var(--st-font, 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif);
   color: var(--cam-fg, #161B22);
+  touch-action: pan-y pinch-zoom;
 }
 
 .cam-controls {
@@ -101,18 +102,25 @@ _CAMERA_CSS = """
   background: #20262D;
 }
 
-/* Force un-mirrored orientation on both front and rear cameras. */
+/* Force un-mirrored orientation on both front and rear cameras and keep touch scroll working. */
 .cam-video {
   display: block;
   width: 100%;
   height: auto;
+  max-height: 62vh;
+  object-fit: contain;
   transform: none !important;
   -webkit-transform: none !important;
+  touch-action: pan-y pinch-zoom;
 }
 
 @media (max-width: 640px) {
   .cam-btn {
     width: 100%;
+  }
+
+  .cam-video {
+    max-height: 48vh;
   }
 }
 """

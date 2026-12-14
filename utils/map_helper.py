@@ -38,6 +38,7 @@ _GPS_CSS = """
   gap: 10px;
   flex-wrap: wrap;
   font-family: var(--st-font, 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif);
+  touch-action: pan-y pinch-zoom;
 }
 
 .gps-btn {
@@ -225,8 +226,14 @@ def build_inspection_map(
         center = [DEFAULT_CENTER[0], DEFAULT_CENTER[1]]
         zoom = 12
 
-    # OpenStreetMap requires no API key and shows clear road labels for inspection.
-    fmap = folium.Map(location=center, zoom_start=zoom, tiles="OpenStreetMap", control_scale=True)
+    # Disable scroll-wheel hijack so page scrolling stays smooth around the map container.
+    fmap = folium.Map(
+        location=center,
+        zoom_start=zoom,
+        tiles="OpenStreetMap",
+        control_scale=True,
+        scrollWheelZoom=False,
+    )
     LocateControl(
         auto_start=False,
         keepCurrentZoomLevel=False,

@@ -49,6 +49,24 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
     font-family: var(--rd-font-ui);
     color: var(--rd-text);
     background-color: var(--rd-canvas);
+    touch-action: pan-y pinch-zoom;
+}
+
+/* Keep Streamlit's main and sidebar scroll containers responsive to touch scrolling on mobile. */
+[data-testid="stMain"],
+[data-testid="stAppScrollToBottomContainer"] {
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch !important;
+    overscroll-behavior-y: contain;
+    touch-action: pan-y pinch-zoom !important;
+}
+
+[data-testid="stSidebarContent"],
+[data-testid="stSidebar"] > div:first-child {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    touch-action: pan-y pinch-zoom !important;
 }
 
 [data-testid="stHeader"] {
@@ -56,11 +74,11 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
     border-bottom: 1px solid var(--rd-border);
 }
 
-/* Keep generous top space so page H1 never clips under the Streamlit header bar. */
+/* Clear Streamlit's 3.75rem fixed header bar on both desktop and mobile viewports. */
 [data-testid="stMainBlockContainer"] {
     max-width: 1240px;
-    padding-top: 2.75rem;
-    padding-bottom: 3rem;
+    padding-top: 4.5rem !important;
+    padding-bottom: 4.5rem !important;
 }
 
 /* Quiet sidebar rail */
@@ -587,10 +605,27 @@ textarea:focus-visible,
 
 /* Mobile breakpoint */
 @media (max-width: 640px) {
+    [data-testid="stMain"],
+    [data-testid="stAppScrollToBottomContainer"] {
+        height: 100% !important;
+        max-height: 100dvh;
+        overflow-y: auto !important;
+        overflow-x: hidden !important;
+        -webkit-overflow-scrolling: touch !important;
+        touch-action: pan-y pinch-zoom !important;
+    }
+
     [data-testid="stMainBlockContainer"] {
-        padding-left: 0.95rem;
-        padding-right: 0.95rem;
-        padding-top: 2.25rem;
+        padding-left: 0.95rem !important;
+        padding-right: 0.95rem !important;
+        padding-top: 4.75rem !important;
+        padding-bottom: 6rem !important;
+    }
+
+    /* Prevent Folium iframe from occupying the entire phone screen and trapping vertical swipes. */
+    iframe[title*="folium"],
+    iframe[src*="streamlit_folium"] {
+        max-height: 340px !important;
     }
 
     .rd-strip-cell {
