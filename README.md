@@ -26,9 +26,9 @@ Lubang dan retakan jalan jarang berbentuk persegi sempurna. Aplikasi menyediakan
 - **Ekstraksi EXIF GPS Otomatis:** membaca koordinat lintang dan bujur langsung dari metadata EXIF foto lapangan jika tersedia.
 - **Video Tracking (ByteTrack):** pemrosesan frame-by-frame dengan *progress bar* dan `model.track(persist=True, tracker="bytetrack.yaml")` agar lubang/retakan yang sama di beberapa frame berurutan hanya dihitung **satu kali**, lalu menghasilkan video teranotasi format WebM (`VP80`) yang langsung dapat diputar di browser dan diunduh.
 
-### 4. Kamera Langsung (Tukar Depan / Belakang & Tanpa Mirror)
-- **Foto Instan (Browser):** dibangun menggunakan komponen kustom `st.components.v2` (`navigator.mediaDevices.getUserMedia`) agar kamera HP maupun laptop dapat diakses langsung saat aplikasi di-hosting melalui HTTPS. Dilengkapi tombol **Tukar Kamera (Belakang / Depan)** (`facingMode: environment / user` serta siklus `deviceId`) dan dikunci **tanpa efek mirror** baik di pratinjau maupun hasil tangkapan.
-- **Live Webcam (OpenCV):** pemantauan real-time saat berjalan lokal di PC dengan tombol **Start / Stop Camera**, **Tukar Kamera Depan / Belakang**, indikator **FPS**, penghitung kerusakan langsung, serta opsi menyimpan snapshot terakhir ke peta.
+### 4. Kamera Live Real-Time di Mobile & Desktop (Depan / Belakang, Tanpa Mirror)
+- **Kamera Browser (Live & Mobile):** berjalan langsung di browser HP maupun laptop melalui HTTPS menggunakan `st.components.v2` (`navigator.mediaDevices.getUserMedia`) + `<canvas>` overlay terkoordinat dengan `@st.fragment`. Tombol **Mulai Live** menampilkan deteksi kerusakan real-time (bentuk organik atau kotak) langsung di atas aliran kamera beserta penghitung kerusakan dan FPS, tombol **Tukar** mengganti **Kamera Belakang / Depan** tanpa efek mirror, dan tombol **Ambil Foto** menangkap gambar resolusi penuh dengan segmentasi MobileSAM.
+- **OpenCV (Lokal PC):** opsi tambahan khusus saat dijalankan lokal di PC dengan webcam OpenCV.
 
 ### 5. Kalkulasi Severity Score & Rekomendasi Tindak Lanjut
 Skor keparahan ruas jalan (`0 - 100`) dihitung dari gabungan bobot kelas kerusakan (`Pothole = 3`, `Crack = 1`, `Manhole = 0`) dan rasio luas kerusakan terhadap luas frame, kemudian diklasifikasikan otomatis:
@@ -113,4 +113,4 @@ Repositori ini siap langsung di-deploy melalui [share.streamlit.io](https://shar
    - **Advanced settings > Python version:** `3.11`
 3. Klik **Deploy**.
 
-Saat dibuka lewat web hosting atau HP, gunakan tab **Foto Instan (Browser)** di menu *Kamera Langsung* agar akses kamera depan/belakang (tanpa mirror) dan GPS perangkat berjalan langsung di browser pengguna melalui HTTPS.
+Saat dibuka lewat web hosting atau HP, menu **Kamera** langsung menjalankan **Kamera Browser (Live & Mobile)** sehingga deteksi live real-time, tukar kamera depan/belakang (tanpa mirror), dan GPS perangkat berjalan langsung melalui HTTPS.

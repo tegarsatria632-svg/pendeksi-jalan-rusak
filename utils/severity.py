@@ -24,7 +24,7 @@ SEVERITY_RULES: list[dict[str, Any]] = [
         "max_score": 0.0,
         "variant": "good",
         "pin_color": "green",
-        "recommendation": "Tidak ditemukan kerusakan permukaan. Lanjutkan pemantauan berkala.",
+        "recommendation": "Kondisi layak",
     },
     {
         "status": "Ringan",
@@ -32,7 +32,7 @@ SEVERITY_RULES: list[dict[str, Any]] = [
         "max_score": 30.0,
         "variant": "minor",
         "pin_color": "green",
-        "recommendation": "Jadwalkan penambalan ringan atau sealing retakan pada pemeliharaan rutin.",
+        "recommendation": "Pemeliharaan rutin",
     },
     {
         "status": "Sedang",
@@ -40,7 +40,7 @@ SEVERITY_RULES: list[dict[str, Any]] = [
         "max_score": 65.0,
         "variant": "moderate",
         "pin_color": "orange",
-        "recommendation": "Masukkan ruas ke prioritas perbaikan menengah sebelum kerusakan meluas.",
+        "recommendation": "Prioritas perbaikan menengah",
     },
     {
         "status": "Parah",
@@ -48,7 +48,7 @@ SEVERITY_RULES: list[dict[str, Any]] = [
         "max_score": 100.0,
         "variant": "severe",
         "pin_color": "red",
-        "recommendation": "Perlu penanganan segera karena berisiko mengganggu keselamatan lalu lintas.",
+        "recommendation": "Penanganan segera",
     },
 ]
 

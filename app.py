@@ -12,10 +12,9 @@ import pandas as pd
 import streamlit as st
 from streamlit_folium import st_folium
 
-from utils.camera_helper import render_browser_camera
+from utils.camera_helper import build_overlay_payload, render_live_browser_camera
 from utils.detector import (
     DEFAULT_MODEL_PATH,
-    DEFAULT_SAM_PATH,
     decode_uploaded_image,
     detect_image,
     detect_live_frame,
@@ -33,7 +32,7 @@ from utils.map_helper import (
 from utils.severity import CLASS_WEIGHTS
 
 st.set_page_config(
-    page_title="Road Damage Inspection | Smart City Monitor",
+    page_title="Road Damage Inspection",
     page_icon=":material/add_road:",
     layout="wide",
     initial_sidebar_state="auto",
@@ -111,9 +110,13 @@ def init_session_state() -> None:
         "back_cam_index": 1,
         "last_live_summary": None,
         "last_live_frame_rgb": None,
-        "last_browser_cam_ts": 0,
-        "last_browser_cam_bytes": None,
-        "last_browser_cam_facing": "Kamera Belakang",
+        "browser_live_ack_ts": 0,
+        "browser_live_overlay": [],
+        "browser_live_summary": None,
+        "browser_live_facing": "Kamera Belakang",
+        "browser_snap_ts": 0,
+        "browser_snap_bytes": None,
+        "browser_snap_facing": "Kamera Belakang",
         "video_cache_key": None,
         "video_cache_result": None,
         "shape_mode": "Bentuk Organik",
@@ -131,7 +134,6 @@ def load_styles(theme_mode: str) -> None:
 
 
 def handle_gps_trigger(payload: dict[str, Any] | None, sync_keys: tuple[str, str] | None = None) -> None:
-    """Store device GPS payload once per click timestamp and optionally sync form fields."""
     if not payload or payload.get("error"):
         return
     ts = int(payload.get("ts", 0))
@@ -146,7 +148,7 @@ def handle_gps_trigger(payload: dict[str, Any] | None, sync_keys: tuple[str, str
     if sync_keys is not None:
         st.session_state[sync_keys[0]] = lat
         st.session_state[sync_keys[1]] = lon
-    st.toast(f"Lokasi GPS perangkat diperbarui ({lat:.5f}, {lon:.5f})", icon=":material/my_location:")
+    st.toast(f"GPS: {lat:.5f}, {lon:.5f}", icon=":material/my_location:")
 
 
 def add_inspection_record(
@@ -177,10 +179,10 @@ def add_inspection_record(
 def render_inline_class_legend() -> None:
     st.html(
         """
-        <div class="rd-inline-legend" aria-label="Legenda warna kelas">
-            <span class="rd-legend-item"><span class="rd-dot" style="background: var(--rd-pothole-dot);"></span>Pothole (lubang, bobot 3)</span>
-            <span class="rd-legend-item"><span class="rd-dot" style="background: var(--rd-crack-dot);"></span>Crack (retakan, bobot 1)</span>
-            <span class="rd-legend-item"><span class="rd-dot" style="background: var(--rd-manhole-dot);"></span>Manhole (infrastruktur, bukan kerusakan)</span>
+        <div class="rd-inline-legend" aria-label="Legenda kelas">
+            <span class="rd-legend-item"><span class="rd-dot" style="background: var(--rd-pothole-dot);"></span>Pothole</span>
+            <span class="rd-legend-item"><span class="rd-dot" style="background: var(--rd-crack-dot);"></span>Crack</span>
+            <span class="rd-legend-item"><span class="rd-dot" style="background: var(--rd-manhole-dot);"></span>Manhole (Non-kerusakan)</span>
         </div>
         """
     )
@@ -191,30 +193,29 @@ def render_result_strip(summary: dict[str, Any]) -> None:
     score = float(summary["severity_score"])
     st.html(
         f"""
-        <section class="rd-strip rd-sev-{variant}" aria-label="Ringkasan hasil deteksi">
+        <section class="rd-strip rd-sev-{variant}" aria-label="Ringkasan hasil">
             <div class="rd-strip-grid">
                 <div class="rd-strip-cell">
-                    <div class="rd-strip-label">Tingkat keparahan</div>
+                    <div class="rd-strip-label">Keparahan</div>
                     <div class="rd-strip-value-row">
                         <span class="rd-strip-value">{score:.1f}</span>
                         <span class="rd-strip-unit">/ 100</span>
                         <span class="rd-tag rd-tag-{variant}">{html.escape(summary['status'])}</span>
                     </div>
+                    <div class="rd-strip-sub">{html.escape(summary['recommendation'])}</div>
                 </div>
                 <div class="rd-strip-cell">
-                    <div class="rd-strip-label">Total kerusakan</div>
+                    <div class="rd-strip-label">Kerusakan</div>
                     <div class="rd-strip-value">{summary['total_damage']}</div>
-                    <div class="rd-strip-sub">Luas {summary['damage_area_pct']:.2f}% frame</div>
+                    <div class="rd-strip-sub">{summary['damage_area_pct']:.2f}% area</div>
                 </div>
                 <div class="rd-strip-cell">
                     <div class="rd-strip-label"><span class="rd-dot" style="background: var(--rd-pothole-dot);"></span>Pothole</div>
                     <div class="rd-strip-value rd-val-pothole">{summary['pothole_count']}</div>
-                    <div class="rd-strip-sub">Bobot 3</div>
                 </div>
                 <div class="rd-strip-cell">
                     <div class="rd-strip-label"><span class="rd-dot" style="background: var(--rd-crack-dot);"></span>Crack</div>
                     <div class="rd-strip-value rd-val-crack">{summary['crack_count']}</div>
-                    <div class="rd-strip-sub">Bobot 1</div>
                 </div>
                 <div class="rd-strip-cell">
                     <div class="rd-strip-label"><span class="rd-dot" style="background: var(--rd-manhole-dot);"></span>Manhole</div>
@@ -222,15 +223,43 @@ def render_result_strip(summary: dict[str, Any]) -> None:
                     <div class="rd-strip-sub">Non-kerusakan</div>
                 </div>
             </div>
-            <div class="rd-strip-foot">{html.escape(summary['recommendation'])}</div>
         </section>
         """
     )
 
 
+def render_live_counter_html(summary: dict[str, Any] | None) -> str:
+    if summary is None:
+        return ""
+    variant = summary["variant"]
+    return f"""
+    <div style="margin-bottom: 10px;">
+        <span class="rd-tag rd-tag-{variant}">{html.escape(summary['status'])} ({summary['severity_score']:.1f}/100)</span>
+    </div>
+    <div class="rd-live-list">
+        <div class="rd-live-row">
+            <span class="rd-live-row-label">Kerusakan</span>
+            <span class="rd-live-row-val">{summary['total_damage']}</span>
+        </div>
+        <div class="rd-live-row">
+            <span class="rd-live-row-label"><span class="rd-dot" style="background: var(--rd-pothole-dot);"></span>Pothole</span>
+            <span class="rd-live-row-val rd-val-pothole">{summary['pothole_count']}</span>
+        </div>
+        <div class="rd-live-row">
+            <span class="rd-live-row-label"><span class="rd-dot" style="background: var(--rd-crack-dot);"></span>Crack</span>
+            <span class="rd-live-row-val rd-val-crack">{summary['crack_count']}</span>
+        </div>
+        <div class="rd-live-row">
+            <span class="rd-live-row-label"><span class="rd-dot" style="background: var(--rd-manhole-dot);"></span>Manhole</span>
+            <span class="rd-live-row-val rd-val-manhole">{summary['manhole_count']}</span>
+        </div>
+    </div>
+    """
+
+
 def render_detection_table(detections: list[dict[str, Any]], is_video: bool = False) -> None:
     if not detections:
-        st.caption("Tidak ada objek terdeteksi pada pengaturan confidence dan filter kelas saat ini.")
+        st.caption("Tidak ada objek terdeteksi.")
         return
 
     rows = []
@@ -238,16 +267,14 @@ def render_detection_table(detections: list[dict[str, Any]], is_video: bool = Fa
         row: dict[str, Any] = {
             "No": idx,
             "Kelas": det["class_name"],
-            "Kategori": "Infrastruktur" if det["class_name"] == "Manhole" else "Kerusakan",
             "Bobot": int(CLASS_WEIGHTS.get(det["class_name"], 0)),
-            "Confidence": round(float(det["confidence"]), 3),
+            "Conf": round(float(det["confidence"]), 2),
             "Luas (%)": round(float(det["area_ratio"]) * 100.0, 2),
             "Bentuk": det.get("shape_source", "BBox"),
         }
         if is_video:
-            row["Track ID"] = det["track_id"] if det.get("track_id") is not None else "-"
-            row["Frame Awal"] = det.get("first_frame", "-")
-            row["Total Frame"] = det.get("frames_seen", 1)
+            row["ID"] = det["track_id"] if det.get("track_id") is not None else "-"
+            row["Frame"] = det.get("frames_seen", 1)
         rows.append(row)
 
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
@@ -265,14 +292,14 @@ def render_save_section(
     lon_key = f"lon_{section_id}"
 
     st.html('<hr class="rd-section-rule" />')
-    head_l, head_r = st.columns([1.4, 1.6], vertical_alignment="center")
+    head_l, head_r = st.columns([1.2, 1.8], vertical_alignment="center")
     with head_l:
-        st.html('<h2 class="rd-section-title">Simpan titik ke peta</h2>')
+        st.html('<h2 class="rd-section-title">Simpan ke peta</h2>')
     with head_r:
         gps_payload = render_device_gps_button(
             key=f"gps_btn_{section_id}",
             theme_mode=theme_mode,
-            label="Gunakan GPS perangkat",
+            label="GPS Perangkat",
         )
         handle_gps_trigger(gps_payload, sync_keys=(lat_key, lon_key))
 
@@ -281,39 +308,28 @@ def render_save_section(
 
     if detected_gps is not None and device_gps is None:
         init_lat, init_lon = detected_gps
-        source_note = f"Koordinat diambil otomatis dari EXIF GPS foto ({init_lat:.6f}, {init_lon:.6f})."
     elif device_gps is not None:
         init_lat, init_lon = device_gps[0], device_gps[1]
-        acc_note = f" (akurasi ~{device_gps[2]} m)" if device_gps[2] > 0 else ""
-        source_note = f"Menggunakan GPS perangkat ({init_lat:.6f}, {init_lon:.6f}){acc_note}."
     elif selected_map is not None:
         init_lat, init_lon = selected_map
-        source_note = f"Menggunakan titik yang diklik di peta ({init_lat:.6f}, {init_lon:.6f})."
     else:
         init_lat, init_lon = DEFAULT_CENTER
-        source_note = "Klik 'Gunakan GPS perangkat' di atas, klik titik di Peta & Laporan, atau isi koordinat manual."
 
     if lat_key not in st.session_state:
         st.session_state[lat_key] = float(init_lat)
     if lon_key not in st.session_state:
         st.session_state[lon_key] = float(init_lon)
 
-    st.caption(source_note)
-
     with st.form(key=f"form_{section_id}", border=False):
         c1, c2, c3, c4 = st.columns([2.2, 1, 1, 1.1], vertical_alignment="bottom")
         with c1:
-            lokasi = st.text_input(
-                "Nama ruas atau lokasi",
-                value=default_location,
-                placeholder="Contoh: Jl. Ahmad Yani Km 3",
-            )
+            lokasi = st.text_input("Lokasi", value=default_location, placeholder="Nama ruas jalan")
         with c2:
             latitude = st.number_input("Latitude", min_value=-90.0, max_value=90.0, format="%.6f", key=lat_key)
         with c3:
             longitude = st.number_input("Longitude", min_value=-180.0, max_value=180.0, format="%.6f", key=lon_key)
         with c4:
-            submitted = st.form_submit_button("Simpan ke peta", type="primary", width="stretch")
+            submitted = st.form_submit_button("Simpan", type="primary", width="stretch")
 
     if submitted:
         add_inspection_record(
@@ -323,11 +339,7 @@ def render_save_section(
             longitude=longitude,
             summary=summary,
         )
-        st.success(
-            f"Titik '{lokasi or default_location or 'Ruas inspeksi'}' tersimpan ke Peta & Laporan "
-            f"({summary['status']}, skor {summary['severity_score']}/100).",
-            icon=":material/check_circle:",
-        )
+        st.toast("Tersimpan ke Peta & Laporan", icon=":material/check_circle:")
 
 
 def render_upload_mode(
@@ -337,31 +349,20 @@ def render_upload_mode(
     shape_mode: str,
     theme_mode: str,
 ) -> None:
-    st.html(
-        """
-        <header class="rd-header">
-            <h1 class="rd-title">Inspeksi file jalan</h1>
-            <p class="rd-subtitle">Unggah foto atau video permukaan jalan untuk mendeteksi bentuk kerusakan dan menghitung tingkat keparahan ruas.</p>
-        </header>
-        """
-    )
+    st.html('<header class="rd-header"><h1 class="rd-title">Inspeksi File</h1></header>')
 
     uploaded = st.file_uploader(
-        "Pilih foto (.jpg, .jpeg, .png) atau video (.mp4, .avi, .mov)",
+        "Pilih foto atau video",
         type=["jpg", "jpeg", "png", "mp4", "avi", "mov"],
         key="inspection_uploader",
     )
     render_inline_class_legend()
 
     if uploaded is None:
-        st.caption(
-            "Foto dengan mode Bentuk Organik memakai MobileSAM untuk memotong kontur asli kerusakan dan menghitung luas piksel presisi. "
-            "Video memakai pelacakan ByteTrack + kontur OpenCV agar cepat dan tidak menghitung objek ganda."
-        )
         return
 
     if not allowed_classes:
-        st.warning("Aktifkan minimal satu kelas deteksi di sidebar untuk menampilkan hasil.", icon=":material/warning:")
+        st.warning("Aktifkan minimal satu kelas di sidebar.", icon=":material/warning:")
 
     suffix = Path(uploaded.name).suffix.lower()
     raw_bytes = uploaded.getvalue()
@@ -370,15 +371,10 @@ def render_upload_mode(
         try:
             image_bgr = decode_uploaded_image(raw_bytes)
         except Exception as exc:
-            st.error(f"Gagal membaca gambar '{uploaded.name}': {exc}", icon=":material/error:")
+            st.error(f"Gagal membaca gambar: {exc}", icon=":material/error:")
             return
 
-        spinner_msg = (
-            "Mendeteksi kerusakan (YOLOv11n + MobileSAM bentuk organik)..."
-            if shape_mode == "Bentuk Organik"
-            else "Mendeteksi kerusakan (YOLOv11n)..."
-        )
-        with st.spinner(spinner_msg):
+        with st.spinner("Mendeteksi..."):
             annotated_bgr, detections, summary = detect_image(
                 model,
                 image_bgr,
@@ -393,21 +389,16 @@ def render_upload_mode(
 
         col_before, col_after = st.columns(2, gap="medium")
         with col_before:
-            st.markdown("**Sebelum deteksi**")
+            st.markdown("**Asli**")
             st.image(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB), width="stretch")
-            h, w = image_bgr.shape[:2]
-            gps_info = f"EXIF GPS: {detected_gps[0]:.5f}, {detected_gps[1]:.5f}" if detected_gps else "Tanpa EXIF GPS"
-            st.caption(f"{uploaded.name} | {w} x {h} px | {gps_info}")
+            if detected_gps:
+                st.caption(f"EXIF GPS: {detected_gps[0]:.5f}, {detected_gps[1]:.5f}")
 
         with col_after:
-            st.markdown(f"**Sesudah deteksi ({shape_mode})**")
+            st.markdown("**Hasil Deteksi**")
             st.image(cv2.cvtColor(annotated_bgr, cv2.COLOR_BGR2RGB), width="stretch")
-            sources = sorted({d.get("shape_source", "BBox") for d in detections}) if detections else [shape_mode]
-            st.caption(
-                f"Confidence >= {conf_threshold:.2f} | Objek: {len(detections)} | Penanda: {', '.join(sources)}"
-            )
 
-        with st.expander(f"Detail objek terdeteksi ({len(detections)})", expanded=False):
+        with st.expander(f"Detail ({len(detections)})", expanded=False):
             render_detection_table(detections, is_video=False)
 
         render_save_section(
@@ -420,7 +411,6 @@ def render_upload_mode(
         )
         return
 
-    # Video upload flow: runs ByteTrack + OpenCV organic contour or BBox automatically
     cache_key = (uploaded.name, uploaded.size, round(conf_threshold, 2), tuple(sorted(allowed_classes)), shape_mode)
     cached_result = (
         st.session_state["video_cache_result"]
@@ -429,11 +419,11 @@ def render_upload_mode(
     )
 
     if cached_result is None:
-        progress_bar = st.progress(0, text="Memulai analisis dan pelacakan objek video...")
+        progress_bar = st.progress(0, text="Memproses video...")
 
         def on_progress(current_frame: int, total_frames: int) -> None:
             ratio = min(current_frame / max(total_frames, 1), 1.0)
-            progress_bar.progress(ratio, text=f"Memproses frame {current_frame} / {total_frames} ({ratio * 100:.0f}%)")
+            progress_bar.progress(ratio, text=f"Frame {current_frame} / {total_frames}")
 
         try:
             cached_result = process_video(
@@ -458,29 +448,28 @@ def render_upload_mode(
 
     col_orig, col_ann = st.columns(2, gap="medium")
     with col_orig:
-        st.markdown("**Video asli**")
+        st.markdown("**Asli**")
         st.video(raw_bytes)
-        st.caption(f"{uploaded.name} | {cached_result['duration_sec']} detik ({cached_result['fps']} FPS)")
 
     with col_ann:
-        st.markdown(f"**Video hasil deteksi ({shape_mode})**")
+        st.markdown("**Hasil Deteksi**")
         st.video(cached_result["video_bytes"], format=cached_result["video_mime"])
         ext_out = ".webm" if "webm" in cached_result["video_mime"] else ".mp4"
         st.download_button(
-            "Unduh video hasil deteksi",
+            "Unduh Video",
             data=cached_result["video_bytes"],
             file_name=f"deteksi_{Path(uploaded.name).stem}{ext_out}",
             mime=cached_result["video_mime"],
             icon=":material/download:",
         )
 
-    with st.expander(f"Objek unik terlacak ({len(cached_result['unique_detections'])})", expanded=False):
+    with st.expander(f"Detail ({len(cached_result['unique_detections'])})", expanded=False):
         render_detection_table(cached_result["unique_detections"], is_video=True)
 
     render_save_section(
         section_id=f"vid_{uploaded.name}_{uploaded.size}",
         summary=summary,
-        source_label="Upload Video (Tracked)",
+        source_label="Upload Video",
         theme_mode=theme_mode,
         default_location=Path(uploaded.name).stem.replace("_", " "),
         detected_gps=None,
@@ -499,6 +488,54 @@ def _open_opencv_camera(index: int) -> cv2.VideoCapture:
     return cap
 
 
+@st.fragment
+def _render_browser_live_fragment(
+    model: Any,
+    conf_threshold: float,
+    allowed_classes: list[str],
+    shape_mode: str,
+    theme_mode: str,
+) -> None:
+    """Isolated fragment keeps the mobile browser video stream alive during live inference."""
+    cam_col, stat_col = st.columns([1.85, 1.0], gap="large")
+    with cam_col:
+        frame_data = render_live_browser_camera(
+            key="live_browser_cam",
+            theme_mode=theme_mode,
+            overlay=st.session_state["browser_live_overlay"],
+            ack_ts=st.session_state["browser_live_ack_ts"],
+        )
+
+    if frame_data is not None:
+        ts = frame_data["ts"]
+        kind = frame_data["kind"]
+        if kind == "live" and ts > int(st.session_state["browser_live_ack_ts"]):
+            img_bgr = decode_uploaded_image(frame_data["bytes"])
+            h, w = img_bgr.shape[:2]
+            _, detections, summary = detect_live_frame(
+                model,
+                img_bgr,
+                conf_threshold=conf_threshold,
+                allowed_classes=allowed_classes,
+                shape_mode=shape_mode,
+            )
+            st.session_state["browser_live_overlay"] = build_overlay_payload(detections, w, h, shape_mode)
+            st.session_state["browser_live_ack_ts"] = ts
+            st.session_state["browser_live_summary"] = summary
+            st.session_state["browser_live_facing"] = frame_data["facing"]
+            st.rerun(scope="fragment")
+        elif kind == "snapshot" and ts > int(st.session_state["browser_snap_ts"]):
+            st.session_state["browser_snap_ts"] = ts
+            st.session_state["browser_snap_bytes"] = frame_data["bytes"]
+            st.session_state["browser_snap_facing"] = frame_data["facing"]
+            st.rerun(scope="app")
+
+    with stat_col:
+        live_summary = st.session_state.get("browser_live_summary")
+        if live_summary is not None:
+            st.html(render_live_counter_html(live_summary))
+
+
 def render_live_mode(
     model: Any,
     conf_threshold: float,
@@ -506,97 +543,79 @@ def render_live_mode(
     shape_mode: str,
     theme_mode: str,
 ) -> None:
-    st.html(
-        """
-        <header class="rd-header">
-            <h1 class="rd-title">Kamera langsung</h1>
-            <p class="rd-subtitle">Pantau jalan secara real-time atau ambil foto instan dengan opsi tukar Kamera Depan dan Belakang tanpa efek mirror.</p>
-        </header>
-        """
-    )
+    st.html('<header class="rd-header"><h1 class="rd-title">Kamera</h1></header>')
 
-    # On Linux cloud containers without /dev/video0, default to Browser Camera so visitors can capture immediately.
     has_local_cam = sys.platform.startswith("win") or Path("/dev/video0").exists()
-    default_cam_mode = "Live Webcam (OpenCV)" if has_local_cam else "Foto Instan (Browser)"
+    if has_local_cam:
+        cam_mode = st.segmented_control(
+            "Mode kamera",
+            options=["Kamera Browser (Live & Mobile)", "OpenCV (Lokal PC)"],
+            default="Kamera Browser (Live & Mobile)",
+            label_visibility="collapsed",
+            key="live_camera_mode",
+        )
+    else:
+        cam_mode = "Kamera Browser (Live & Mobile)"
 
-    live_source = st.segmented_control(
-        "Sumber kamera",
-        options=["Live Webcam (OpenCV)", "Foto Instan (Browser)"],
-        default=default_cam_mode,
-        label_visibility="collapsed",
-        key="live_camera_mode",
-    )
     render_inline_class_legend()
 
-    if live_source == "Foto Instan (Browser)":
+    if cam_mode != "OpenCV (Lokal PC)":
         st.session_state["camera_running"] = False
-        captured = render_browser_camera(key="browser_cam_capture", theme_mode=theme_mode)
-        if captured is not None:
-            jpg_bytes, facing_lbl, cap_ts = captured
-            if cap_ts > int(st.session_state.get("last_browser_cam_ts", 0)):
-                st.session_state["last_browser_cam_ts"] = cap_ts
-                st.session_state["last_browser_cam_bytes"] = jpg_bytes
-                st.session_state["last_browser_cam_facing"] = facing_lbl
+        _render_browser_live_fragment(model, conf_threshold, allowed_classes, shape_mode, theme_mode)
 
-        saved_bytes = st.session_state.get("last_browser_cam_bytes")
-        if saved_bytes is None:
-            st.caption(
-                "Klik Buka Kamera Browser, gunakan tombol Tukar Kamera untuk memilih Depan/Belakang (tanpa mirror), "
-                "lalu klik Ambil Foto & Deteksi."
+        snap_bytes = st.session_state.get("browser_snap_bytes")
+        if snap_bytes is not None:
+            image_bgr = decode_uploaded_image(snap_bytes)
+            with st.spinner("Mendeteksi..."):
+                annotated_bgr, detections, summary = detect_image(
+                    model,
+                    image_bgr,
+                    conf_threshold=conf_threshold,
+                    allowed_classes=allowed_classes,
+                    shape_mode=shape_mode,
+                    use_sam=True,
+                )
+            render_result_strip(summary)
+            c1, c2 = st.columns(2, gap="medium")
+            with c1:
+                st.markdown("**Asli**")
+                st.image(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB), width="stretch")
+            with c2:
+                st.markdown("**Hasil Deteksi**")
+                st.image(cv2.cvtColor(annotated_bgr, cv2.COLOR_BGR2RGB), width="stretch")
+
+            with st.expander(f"Detail ({len(detections)})", expanded=False):
+                render_detection_table(detections, is_video=False)
+
+            render_save_section(
+                section_id=f"snap_{st.session_state['browser_snap_ts']}",
+                summary=summary,
+                source_label=st.session_state["browser_snap_facing"],
+                theme_mode=theme_mode,
+                default_location="Tangkapan kamera",
+                detected_gps=None,
             )
-            return
-
-        image_bgr = decode_uploaded_image(saved_bytes)
-        with st.spinner("Menjalankan deteksi kerusakan pada foto kamera..."):
-            annotated_bgr, detections, summary = detect_image(
-                model,
-                image_bgr,
-                conf_threshold=conf_threshold,
-                allowed_classes=allowed_classes,
-                shape_mode=shape_mode,
-                use_sam=True,
+        elif st.session_state.get("browser_live_summary") is not None:
+            render_save_section(
+                section_id="browser_live_save",
+                summary=st.session_state["browser_live_summary"],
+                source_label=f"Live ({st.session_state['browser_live_facing']})",
+                theme_mode=theme_mode,
+                default_location="Deteksi live",
+                detected_gps=None,
             )
-
-        render_result_strip(summary)
-
-        c1, c2 = st.columns(2, gap="medium")
-        with c1:
-            st.markdown(f"**Foto asli ({st.session_state['last_browser_cam_facing']}, tanpa mirror)**")
-            st.image(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB), width="stretch")
-        with c2:
-            st.markdown(f"**Hasil deteksi ({shape_mode})**")
-            st.image(cv2.cvtColor(annotated_bgr, cv2.COLOR_BGR2RGB), width="stretch")
-
-        with st.expander(f"Detail objek terdeteksi ({len(detections)})", expanded=False):
-            render_detection_table(detections, is_video=False)
-
-        render_save_section(
-            section_id="instant_cam",
-            summary=summary,
-            source_label=f"Foto Instan ({st.session_state['last_browser_cam_facing']})",
-            theme_mode=theme_mode,
-            default_location="Tangkapan kamera instan",
-            detected_gps=None,
-        )
         return
 
-    # Live Webcam (OpenCV) with explicit Front/Back swap and guaranteed non-mirrored frames
+    # Optional local PC OpenCV webcam mode
     facing = st.session_state["opencv_facing"]
     next_facing = "Depan" if facing == "Belakang" else "Belakang"
-
-    if not has_local_cam:
-        st.info(
-            "Mode Live Webcam (OpenCV) hanya berjalan saat aplikasi dijalankan lokal di PC yang memiliki webcam. "
-            "Saat diakses melalui hosting web atau HP, gunakan tab Foto Instan (Browser) di atas.",
-            icon=":material/info:",
-        )
 
     with st.container(horizontal=True, vertical_alignment="center"):
         if st.button(
             "Start Camera",
             type="primary",
             icon=":material/videocam:",
-            disabled=st.session_state["camera_running"] or not has_local_cam,
+            disabled=st.session_state["camera_running"],
             key="btn_start_camera",
         ):
             st.session_state["camera_running"] = True
@@ -610,24 +629,15 @@ def render_live_mode(
             st.session_state["camera_running"] = False
             st.rerun()
         if st.button(
-            f"Tukar ke Kamera {next_facing}",
+            f"Tukar: {facing}",
             icon=":material/cameraswitch:",
             key="btn_swap_opencv_camera",
         ):
             st.session_state["opencv_facing"] = next_facing
             st.rerun()
-        with st.popover(f"Indeks ({facing})", icon=":material/tune:"):
-            st.caption("Sesuaikan nomor perangkat OpenCV jika posisi kamera belakang/depan berbeda di laptop atau tablet Anda.")
-            st.selectbox(
-                "Indeks Kamera Depan",
-                options=[0, 1, 2],
-                key="front_cam_index",
-            )
-            st.selectbox(
-                "Indeks Kamera Belakang",
-                options=[0, 1, 2],
-                key="back_cam_index",
-            )
+        with st.popover("Indeks", icon=":material/tune:"):
+            st.selectbox("Depan", options=[0, 1, 2], key="front_cam_index")
+            st.selectbox("Belakang", options=[0, 1, 2], key="back_cam_index")
 
     active_index = (
         int(st.session_state["back_cam_index"])
@@ -635,91 +645,41 @@ def render_live_mode(
         else int(st.session_state["front_cam_index"])
     )
 
-    feed_col, stats_col = st.columns([1.9, 1.0], gap="large")
+    feed_col, stats_col = st.columns([1.85, 1.0], gap="large")
     with feed_col:
         feed_meta_slot = st.empty()
         feed_image_slot = st.empty()
     with stats_col:
         live_stats_slot = st.empty()
 
-    def _render_live_stats(
-        summary: dict[str, Any] | None,
-        fps_val: float,
-        active: bool,
-        cam_note: str,
-    ) -> None:
+    def _render_opencv_stats(summary: dict[str, Any] | None, fps_val: float, active: bool, note: str) -> None:
         dot_color = "var(--rd-pothole-dot)" if active else "var(--rd-border-strong)"
-        state_text = f"AKTIF | {cam_note}" if active else f"SIAGA | {cam_note}"
+        state_text = f"LIVE | {note}" if active else f"SIAGA | {note}"
         feed_meta_slot.html(
             f"""
             <div class="rd-live-bar">
                 <span><span class="rd-dot rd-dot-round" style="background: {dot_color}; margin-right: 6px;"></span>{html.escape(state_text)}</span>
-                <span>FPS: <strong>{fps_val:.1f}</strong></span>
-                <span>Mode: <strong>{html.escape(shape_mode)}</strong></span>
+                <span>{fps_val:.1f} FPS</span>
             </div>
             """
         )
+        if summary is not None:
+            live_stats_slot.html(render_live_counter_html(summary))
 
-        if summary is None:
-            live_stats_slot.caption(
-                "Klik Start Camera untuk memulai deteksi langsung tanpa mirror. "
-                "Gunakan tombol Tukar Kamera untuk berganti antara Kamera Depan dan Belakang."
-            )
-            return
-
-        variant = summary["variant"]
-        live_stats_slot.html(
-            f"""
-            <div style="margin-bottom: 10px;">
-                <span class="rd-tag rd-tag-{variant}">{html.escape(summary['status'])} ({summary['severity_score']:.1f}/100)</span>
-            </div>
-            <div class="rd-live-list">
-                <div class="rd-live-row">
-                    <span class="rd-live-row-label">Total kerusakan</span>
-                    <span class="rd-live-row-val">{summary['total_damage']}</span>
-                </div>
-                <div class="rd-live-row">
-                    <span class="rd-live-row-label"><span class="rd-dot" style="background: var(--rd-pothole-dot);"></span>Pothole</span>
-                    <span class="rd-live-row-val rd-val-pothole">{summary['pothole_count']}</span>
-                </div>
-                <div class="rd-live-row">
-                    <span class="rd-live-row-label"><span class="rd-dot" style="background: var(--rd-crack-dot);"></span>Crack</span>
-                    <span class="rd-live-row-val rd-val-crack">{summary['crack_count']}</span>
-                </div>
-                <div class="rd-live-row">
-                    <span class="rd-live-row-label"><span class="rd-dot" style="background: var(--rd-manhole-dot);"></span>Manhole (non-kerusakan)</span>
-                    <span class="rd-live-row-val rd-val-manhole">{summary['manhole_count']}</span>
-                </div>
-            </div>
-            """
-        )
-
-    cam_desc = f"Kamera {st.session_state['opencv_facing']} (#{active_index}, tanpa mirror)"
+    cam_desc = f"{st.session_state['opencv_facing']} (#{active_index})"
 
     if st.session_state["camera_running"]:
         cap = _open_opencv_camera(active_index)
-        used_index = active_index
-
-        # Fallback cleanly to camera 0 if a single-camera laptop has no secondary rear webcam on index 1.
         if not cap.isOpened() and active_index != 0:
             cap.release()
             cap = _open_opencv_camera(0)
             if cap.isOpened():
-                used_index = 0
-                cam_desc = "Kamera utama (#0, tanpa mirror)"
-                st.toast(
-                    f"Kamera indeks {active_index} tidak terdeteksi; otomatis beralih ke kamera #0.",
-                    icon=":material/info:",
-                )
+                cam_desc = "Kamera #0"
 
         if not cap.isOpened():
             st.session_state["camera_running"] = False
-            _render_live_stats(None, 0.0, active=False, cam_note=cam_desc)
-            feed_image_slot.error(
-                f"Kamera indeks {used_index} tidak ditemukan atau sedang dipakai aplikasi lain. "
-                "Gunakan tab Foto Instan (Browser) yang mendukung tukar kamera Depan/Belakang langsung dari browser.",
-                icon=":material/error:",
-            )
+            _render_opencv_stats(None, 0.0, active=False, note=cam_desc)
+            feed_image_slot.error("Kamera OpenCV tidak ditemukan.", icon=":material/error:")
             return
 
         fps_ema = 0.0
@@ -729,10 +689,8 @@ def render_live_mode(
                 ok, frame = cap.read()
                 if not ok:
                     st.session_state["camera_running"] = False
-                    feed_image_slot.warning("Koneksi kamera terputus. Klik Start Camera untuk mencoba lagi.")
                     break
 
-                # Raw OpenCV frames are kept un-mirrored (no cv2.flip).
                 annotated_bgr, _, summary = detect_live_frame(
                     model,
                     frame,
@@ -750,56 +708,44 @@ def render_live_mode(
                 st.session_state["last_live_frame_rgb"] = rgb_frame
 
                 feed_image_slot.image(rgb_frame, width="stretch")
-                _render_live_stats(summary, fps_ema, active=True, cam_note=cam_desc)
+                _render_opencv_stats(summary, fps_ema, active=True, note=cam_desc)
         finally:
             cap.release()
     else:
         last_summary = st.session_state.get("last_live_summary")
         last_frame = st.session_state.get("last_live_frame_rgb")
-        _render_live_stats(last_summary, 0.0, active=False, cam_note=cam_desc)
+        _render_opencv_stats(last_summary, 0.0, active=False, note=cam_desc)
 
         if last_frame is not None:
-            feed_image_slot.image(last_frame, caption="Snapshot terakhir saat kamera dihentikan (tanpa mirror)", width="stretch")
+            feed_image_slot.image(last_frame, width="stretch")
             if last_summary is not None:
                 render_save_section(
                     section_id="live_snapshot",
                     summary=last_summary,
-                    source_label=f"Live Camera ({st.session_state['opencv_facing']})",
+                    source_label=f"OpenCV ({st.session_state['opencv_facing']})",
                     theme_mode=theme_mode,
-                    default_location="Snapshot kamera langsung",
+                    default_location="Snapshot kamera",
                     detected_gps=None,
                 )
-        else:
-            feed_image_slot.caption(
-                "Pratinjau webcam OpenCV (tanpa mirror) akan tampil di sini setelah Anda menekan Start Camera. "
-                "Jika aplikasi diakses melalui hosting web atau HP, gunakan tab Foto Instan (Browser)."
-            )
 
 
 def render_map_mode(theme_mode: str) -> None:
     records: list[dict[str, Any]] = st.session_state["inspection_history"]
 
-    st.html(
-        """
-        <header class="rd-header">
-            <h1 class="rd-title">Peta &amp; laporan kerusakan</h1>
-            <p class="rd-subtitle">Pusatkan peta ke GPS perangkat Anda, klik peta untuk memilih koordinat, lalu unduh laporan CSV.</p>
-        </header>
-        """
-    )
+    st.html('<header class="rd-header"><h1 class="rd-title">Peta &amp; Laporan</h1></header>')
 
-    bar_left, bar_right = st.columns([1.6, 1.4], vertical_alignment="center")
+    bar_left, bar_right = st.columns([1.4, 1.6], vertical_alignment="center")
     with bar_left:
         gps_payload = render_device_gps_button(
             key="gps_btn_map_page",
             theme_mode=theme_mode,
-            label="Gunakan GPS perangkat",
+            label="GPS Perangkat",
         )
         handle_gps_trigger(gps_payload)
     with bar_right:
         with st.container(horizontal=True, horizontal_alignment="right"):
             st.download_button(
-                "Unduh laporan CSV",
+                "Unduh CSV",
                 data=records_to_csv_bytes(records),
                 file_name=f"laporan_kerusakan_jalan_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
                 mime="text/csv",
@@ -810,18 +756,17 @@ def render_map_mode(theme_mode: str) -> None:
             )
             if records:
                 with st.popover("Hapus", icon=":material/delete:"):
-                    st.write("Hapus seluruh riwayat inspeksi sesi ini?")
-                    if st.button("Konfirmasi hapus", type="primary", key="btn_confirm_clear_history"):
+                    if st.button("Hapus semua", type="primary", key="btn_confirm_clear_history"):
                         st.session_state["inspection_history"] = []
                         st.rerun()
 
     st.html(
         """
-        <div class="rd-inline-legend" aria-label="Legenda pin peta">
+        <div class="rd-inline-legend" aria-label="Legenda peta">
             <span class="rd-legend-item"><span class="rd-dot rd-dot-round" style="background: var(--rd-pothole-dot);"></span>Parah</span>
             <span class="rd-legend-item"><span class="rd-dot rd-dot-round" style="background: var(--rd-crack-dot);"></span>Sedang</span>
             <span class="rd-legend-item"><span class="rd-dot rd-dot-round" style="background: var(--rd-good-dot);"></span>Ringan / Baik</span>
-            <span class="rd-legend-item"><span class="rd-dot rd-dot-round" style="background: var(--rd-manhole-dot);"></span>Lokasi GPS perangkat</span>
+            <span class="rd-legend-item"><span class="rd-dot rd-dot-round" style="background: var(--rd-manhole-dot);"></span>GPS</span>
         </div>
         """
     )
@@ -837,7 +782,7 @@ def render_map_mode(theme_mode: str) -> None:
     map_state = st_folium(
         fmap,
         width="stretch",
-        height=470,
+        height=440,
         returned_objects=["last_clicked"],
         key="folium_inspection_map",
     )
@@ -852,27 +797,18 @@ def render_map_mode(theme_mode: str) -> None:
     if selected_coord is not None:
         c_txt, c_btn = st.columns([3.5, 1], vertical_alignment="center")
         with c_txt:
-            st.caption(
-                f"Titik klik peta aktif: {selected_coord[0]:.6f}, {selected_coord[1]:.6f} "
-                "(otomatis dipakai saat menyimpan hasil di Inspeksi File / Kamera Langsung)."
-            )
+            st.caption(f"Titik: {selected_coord[0]:.6f}, {selected_coord[1]:.6f}")
         with c_btn:
-            if st.button("Reset titik", key="btn_reset_coord"):
+            if st.button("Reset", key="btn_reset_coord"):
                 st.session_state["selected_map_coord"] = None
                 st.rerun()
     elif device_gps is not None:
-        acc_str = f", akurasi ~{device_gps[2]} m" if device_gps[2] > 0 else ""
-        st.caption(f"Peta dipusatkan ke GPS perangkat: {device_gps[0]:.6f}, {device_gps[1]:.6f}{acc_str}.")
-    else:
-        st.caption("Tip: klik tombol 'Gunakan GPS perangkat' di atas atau ikon bidik di pojok kiri peta untuk menyesuaikan peta dengan lokasi Anda.")
+        st.caption(f"GPS: {device_gps[0]:.6f}, {device_gps[1]:.6f}")
 
     st.html('<hr class="rd-section-rule" />')
 
     if not records:
-        st.markdown("**Riwayat inspeksi**")
-        st.caption(
-            "Belum ada titik tersimpan. Jalankan deteksi di menu Inspeksi File atau Kamera Langsung, lalu klik 'Simpan ke peta'."
-        )
+        st.caption("Belum ada data tersimpan.")
         return
 
     total_points = len(records)
@@ -882,22 +818,22 @@ def render_map_mode(theme_mode: str) -> None:
 
     st.html(
         f"""
-        <section class="rd-strip" aria-label="Ringkasan riwayat inspeksi">
+        <section class="rd-strip" aria-label="Ringkasan riwayat">
             <div class="rd-strip-grid-4">
                 <div class="rd-strip-cell">
-                    <div class="rd-strip-label">Titik tercatat</div>
+                    <div class="rd-strip-label">Titik</div>
                     <div class="rd-strip-value">{total_points}</div>
                 </div>
                 <div class="rd-strip-cell">
-                    <div class="rd-strip-label">Status Parah</div>
+                    <div class="rd-strip-label">Parah</div>
                     <div class="rd-strip-value rd-val-pothole">{severe_points}</div>
                 </div>
                 <div class="rd-strip-cell">
-                    <div class="rd-strip-label">Total kerusakan</div>
+                    <div class="rd-strip-label">Kerusakan</div>
                     <div class="rd-strip-value rd-val-crack">{total_damages}</div>
                 </div>
                 <div class="rd-strip-cell">
-                    <div class="rd-strip-label">Manhole (non-kerusakan)</div>
+                    <div class="rd-strip-label">Manhole</div>
                     <div class="rd-strip-value rd-val-manhole">{total_manholes}</div>
                 </div>
             </div>
@@ -905,14 +841,13 @@ def render_map_mode(theme_mode: str) -> None:
         """
     )
 
-    st.markdown("**Riwayat inspeksi**")
     df = records_to_dataframe(records).rename(
         columns={
             "timestamp": "Waktu",
             "lokasi": "Lokasi",
             "sumber": "Sumber",
-            "latitude": "Latitude",
-            "longitude": "Longitude",
+            "latitude": "Lat",
+            "longitude": "Lon",
             "total_damage": "Kerusakan",
             "pothole_count": "Pothole",
             "crack_count": "Crack",
@@ -933,18 +868,14 @@ with st.sidebar:
         """
         <div class="rd-brand">
             <div class="rd-brand-mark" aria-hidden="true">RD</div>
-            <div>
-                <div class="rd-brand-title">Road Inspection</div>
-                <div class="rd-brand-sub">Smart City Monitor</div>
-            </div>
+            <div class="rd-brand-title">Road Inspection</div>
         </div>
         """
     )
 
-    st.html('<div class="rd-sidebar-label">Menu navigasi</div>')
     nav_items = [
         ("Inspeksi File", ":material/upload_file:", "nav_btn_file"),
-        ("Kamera Langsung", ":material/videocam:", "nav_btn_live"),
+        ("Kamera", ":material/videocam:", "nav_btn_live"),
         ("Peta & Laporan", ":material/map:", "nav_btn_map"),
     ]
     for label, icon, btn_key in nav_items:
@@ -957,7 +888,7 @@ with st.sidebar:
             key=btn_key,
         ):
             st.session_state["nav_mode"] = label
-            if label != "Kamera Langsung":
+            if label != "Kamera":
                 st.session_state["camera_running"] = False
             st.rerun()
 
@@ -970,11 +901,10 @@ with st.sidebar:
         value=0.35,
         step=0.05,
         key="conf_threshold",
-        help="Ambang batas keyakinan minimum deteksi YOLOv11n.",
     )
 
     allowed_classes = st.pills(
-        "Kelas deteksi",
+        "Kelas",
         options=["Pothole", "Crack", "Manhole"],
         default=["Pothole", "Crack", "Manhole"],
         selection_mode="multi",
@@ -983,13 +913,12 @@ with st.sidebar:
     allowed_classes = list(allowed_classes) if allowed_classes else []
 
     shape_choice = st.segmented_control(
-        "Penanda kerusakan",
-        options=["Bentuk Organik", "Kotak (BBox)"],
-        default=st.session_state["shape_mode"],
+        "Penanda",
+        options=["Bentuk Organik", "Kotak"],
+        default=st.session_state["shape_mode"] if st.session_state["shape_mode"] in ("Bentuk Organik", "Kotak") else "Bentuk Organik",
         key="shape_selector",
-        help="Bentuk Organik mengikuti kontur lubang/retakan (MobileSAM untuk foto, OpenCV untuk video/live).",
     )
-    if shape_choice in ("Bentuk Organik", "Kotak (BBox)"):
+    if shape_choice in ("Bentuk Organik", "Kotak"):
         st.session_state["shape_mode"] = shape_choice
 
     theme_choice = st.segmented_control(
@@ -1001,17 +930,13 @@ with st.sidebar:
     if theme_choice in ("Terang", "Gelap"):
         st.session_state["theme_mode"] = theme_choice
 
-    sam_status = "+ MobileSAM" if DEFAULT_SAM_PATH.exists() else "+ Kontur OpenCV"
-    model_label = f"YOLOv11n {sam_status}" if DEFAULT_MODEL_PATH.exists() else "models/best.pt belum ditemukan"
-    st.caption(f"Model: {model_label}")
-
 load_styles(st.session_state["theme_mode"])
 
 model_instance = None
 model_error: str | None = None
-if nav_mode in ("Inspeksi File", "Kamera Langsung"):
+if nav_mode in ("Inspeksi File", "Kamera"):
     try:
-        with st.spinner("Memuat model YOLOv11n..."):
+        with st.spinner("Memuat model..."):
             model_instance = load_yolo_model(DEFAULT_MODEL_PATH)
     except Exception as exc:
         model_error = str(exc)
@@ -1027,7 +952,7 @@ if nav_mode == "Inspeksi File":
             st.session_state["shape_mode"],
             st.session_state["theme_mode"],
         )
-elif nav_mode == "Kamera Langsung":
+elif nav_mode == "Kamera":
     if model_error:
         st.error(model_error, icon=":material/error:")
     else:

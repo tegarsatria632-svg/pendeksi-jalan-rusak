@@ -3,20 +3,26 @@ from __future__ import annotations
 import base64
 from typing import Any
 
+import numpy as np
 import streamlit as st
+
+CLASS_HEX_COLORS: dict[str, str] = {
+    "Pothole": "#DC2828",
+    "Crack": "#EB8216",
+    "Manhole": "#1D72D8",
+}
 
 _CAMERA_HTML = """
 <div class="cam-wrap">
   <div class="cam-controls">
-    <button id="btn-toggle" type="button" class="cam-btn cam-btn-primary">Buka Kamera Browser</button>
-    <button id="btn-swap" type="button" class="cam-btn cam-btn-sec">Tukar Kamera (Belakang / Depan)</button>
-    <button id="btn-capture" type="button" class="cam-btn cam-btn-primary" disabled>Ambil Foto &amp; Deteksi</button>
+    <button id="btn-live" type="button" class="cam-btn cam-btn-primary">Mulai Live</button>
+    <button id="btn-swap" type="button" class="cam-btn cam-btn-sec">Tukar: Belakang</button>
+    <button id="btn-snap" type="button" class="cam-btn cam-btn-sec" disabled>Ambil Foto</button>
   </div>
-  <div class="cam-status-row">
-    <span id="cam-status" class="cam-status">Kamera siaga. Mode aktif: Kamera Belakang (tanpa mirror).</span>
-  </div>
+  <div id="cam-meta" class="cam-meta">Siaga</div>
   <div id="cam-stage" class="cam-stage" hidden>
     <video id="cam-video" class="cam-video" autoplay playsinline muted></video>
+    <canvas id="cam-overlay" class="cam-overlay"></canvas>
   </div>
 </div>
 """
@@ -31,9 +37,9 @@ _CAMERA_CSS = """
 .cam-controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .cam-btn {
@@ -41,7 +47,7 @@ _CAMERA_CSS = """
   align-items: center;
   justify-content: center;
   min-height: 46px;
-  padding: 0 18px;
+  padding: 0 16px;
   border-radius: 8px;
   font-size: 14px;
   font-weight: 600;
@@ -60,6 +66,17 @@ _CAMERA_CSS = """
 .cam-btn-primary:hover:not(:disabled) {
   background: var(--cam-accent-hover, #0B4648);
   border-color: var(--cam-accent-hover, #0B4648);
+}
+
+.cam-btn-stop {
+  background: #B42318;
+  border-color: #B42318;
+  color: #FFFFFF;
+}
+
+.cam-btn-stop:hover:not(:disabled) {
+  background: #912018;
+  border-color: #912018;
 }
 
 .cam-btn-sec {
@@ -85,24 +102,26 @@ _CAMERA_CSS = """
   outline-offset: 2px;
 }
 
-.cam-status-row {
-  margin-bottom: 10px;
-}
-
-.cam-status {
-  font-size: 13px;
+.cam-meta {
+  font-family: 'IBM Plex Mono', 'Consolas', monospace;
+  font-size: 12px;
   color: var(--cam-muted, #4B5563);
+  margin-bottom: 8px;
+  min-height: 18px;
 }
 
 .cam-stage {
+  position: relative;
+  width: 100%;
   max-width: 760px;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--cam-dis-border, #CFD5CD);
   background: #20262D;
+  touch-action: pan-y pinch-zoom;
 }
 
-/* Force un-mirrored orientation on both front and rear cameras and keep touch scroll working. */
+/* Force un-mirrored orientation on both front and rear cameras. */
 .cam-video {
   display: block;
   width: 100%;
@@ -114,13 +133,34 @@ _CAMERA_CSS = """
   touch-action: pan-y pinch-zoom;
 }
 
+.cam-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  transform: none !important;
+}
+
 @media (max-width: 640px) {
+  .cam-controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  #btn-live {
+    grid-column: 1 / -1;
+  }
+
   .cam-btn {
     width: 100%;
+    padding: 0 10px;
+    font-size: 13.5px;
   }
 
   .cam-video {
-    max-height: 48vh;
+    max-height: 52vh;
   }
 }
 """
@@ -131,13 +171,14 @@ const stateMap = new WeakMap();
 export default function (component) {
   const { data, parentElement, setTriggerValue } = component;
   const wrap = parentElement.querySelector(".cam-wrap");
-  const btnToggle = parentElement.querySelector("#btn-toggle");
+  const btnLive = parentElement.querySelector("#btn-live");
   const btnSwap = parentElement.querySelector("#btn-swap");
-  const btnCapture = parentElement.querySelector("#btn-capture");
-  const statusEl = parentElement.querySelector("#cam-status");
+  const btnSnap = parentElement.querySelector("#btn-snap");
+  const metaEl = parentElement.querySelector("#cam-meta");
   const stageEl = parentElement.querySelector("#cam-stage");
   const videoEl = parentElement.querySelector("#cam-video");
-  if (!wrap || !btnToggle || !btnSwap || !btnCapture || !videoEl) return;
+  const overlayEl = parentElement.querySelector("#cam-overlay");
+  if (!wrap || !btnLive || !btnSwap || !btnSnap || !videoEl || !overlayEl) return;
 
   const isDark = data && data.theme === "Gelap";
   wrap.style.setProperty("--cam-fg", isDark ? "#F1F4F2" : "#161B22");
@@ -154,23 +195,182 @@ export default function (component) {
 
   let st = stateMap.get(parentElement);
   if (!st) {
-    st = { stream: null, facing: "environment", deviceIndex: 0, devices: [] };
+    st = {
+      stream: null,
+      live: false,
+      facing: "environment",
+      deviceIndex: 0,
+      devices: [],
+      inFlight: false,
+      lastAck: 0,
+      lastSentAt: 0,
+      fps: 0,
+      timerId: null,
+    };
     stateMap.set(parentElement, st);
   }
 
-  function facingLabel(mode) {
-    return mode === "environment" ? "Kamera Belakang" : "Kamera Depan";
+  function facingShort(mode) {
+    return mode === "environment" ? "Belakang" : "Depan";
+  }
+
+  function updateButtons() {
+    btnSwap.textContent = `Tukar: ${facingShort(st.facing)}`;
+    if (st.live) {
+      btnLive.textContent = "Hentikan Live";
+      btnLive.classList.remove("cam-btn-primary");
+      btnLive.classList.add("cam-btn-stop");
+      btnSnap.disabled = false;
+    } else {
+      btnLive.textContent = "Mulai Live";
+      btnLive.classList.remove("cam-btn-stop");
+      btnLive.classList.add("cam-btn-primary");
+      btnSnap.disabled = !st.stream;
+    }
+  }
+
+  function drawOverlay(items) {
+    const rect = videoEl.getBoundingClientRect();
+    const cw = Math.max(1, Math.round(rect.width));
+    const ch = Math.max(1, Math.round(rect.height));
+    if (overlayEl.width !== cw || overlayEl.height !== ch) {
+      overlayEl.width = cw;
+      overlayEl.height = ch;
+    }
+    const ctx = overlayEl.getContext("2d");
+    ctx.clearRect(0, 0, cw, ch);
+    if (!Array.isArray(items) || items.length === 0) return;
+
+    ctx.lineJoin = "round";
+    ctx.font = "600 12px 'Plus Jakarta Sans', sans-serif";
+
+    for (const item of items) {
+      const color = item.color || "#0F5C5E";
+      let anchorX = 0;
+      let anchorY = 0;
+
+      if (item.mode === "poly" && Array.isArray(item.polys) && item.polys.length > 0) {
+        let minY = ch;
+        let minX = 0;
+        ctx.fillStyle = color + "4D";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.5;
+        for (const poly of item.polys) {
+          if (!poly || poly.length < 3) continue;
+          ctx.beginPath();
+          poly.forEach(([nx, ny], i) => {
+            const px = nx * cw;
+            const py = ny * ch;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+            if (py < minY) {
+              minY = py;
+              minX = px;
+            }
+          });
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+        anchorX = minX;
+        anchorY = minY;
+      } else if (Array.isArray(item.bbox) && item.bbox.length === 4) {
+        const [x1, y1, x2, y2] = item.bbox;
+        const px = x1 * cw;
+        const py = y1 * ch;
+        const pw = (x2 - x1) * cw;
+        const ph = (y2 - y1) * ch;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(px, py, pw, ph);
+        anchorX = px;
+        anchorY = py;
+      }
+
+      const label = item.label || "";
+      if (label) {
+        const tw = ctx.measureText(label).width;
+        const padX = 6;
+        const bh = 20;
+        const bx = Math.max(0, Math.min(anchorX, cw - tw - padX * 2));
+        const by = anchorY - bh - 2 < 0 ? Math.min(ch - bh, anchorY + 4) : anchorY - bh - 2;
+        ctx.fillStyle = color;
+        ctx.fillRect(bx, by, tw + padX * 2, bh);
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillText(label, bx + padX, by + 14);
+      }
+    }
+  }
+
+  function clearLoop() {
+    if (st.timerId) {
+      clearTimeout(st.timerId);
+      st.timerId = null;
+    }
   }
 
   function stopStream() {
+    st.live = false;
+    st.inFlight = false;
+    clearLoop();
     if (st.stream) {
       st.stream.getTracks().forEach((t) => t.stop());
       st.stream = null;
     }
     videoEl.srcObject = null;
     stageEl.hidden = true;
-    btnCapture.disabled = true;
-    btnToggle.textContent = "Buka Kamera Browser";
+    const ctx = overlayEl.getContext("2d");
+    ctx.clearRect(0, 0, overlayEl.width, overlayEl.height);
+    updateButtons();
+  }
+
+  function captureBase64(maxSide, quality) {
+    if (!st.stream || !videoEl.videoWidth || !videoEl.videoHeight) return null;
+    const vw = videoEl.videoWidth;
+    const vh = videoEl.videoHeight;
+    const scale = maxSide && Math.max(vw, vh) > maxSide ? maxSide / Math.max(vw, vh) : 1;
+    const w = Math.max(2, Math.round(vw * scale));
+    const h = Math.max(2, Math.round(vh * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    // Identity transform ensures zero horizontal mirroring on front and rear cameras.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(videoEl, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    return { b64: dataUrl.split(",")[1] || "", w, h };
+  }
+
+  function sendLiveFrame() {
+    if (!st.live || !st.stream) return;
+    const now = Date.now();
+    // Guard against dropped responses so mobile never stalls permanently.
+    if (st.inFlight && now - st.lastSentAt < 4000) return;
+
+    const snap = captureBase64(512, 0.72);
+    if (!snap || !snap.b64) {
+      clearLoop();
+      st.timerId = setTimeout(sendLiveFrame, 300);
+      return;
+    }
+
+    st.inFlight = true;
+    st.lastSentAt = now;
+    setTriggerValue("frame", {
+      kind: "live",
+      image_b64: snap.b64,
+      facing: `Kamera ${facingShort(st.facing)}`,
+      width: snap.w,
+      height: snap.h,
+      ts: now,
+    });
+  }
+
+  function scheduleNextFrame(delayMs = 120) {
+    clearLoop();
+    if (!st.live) return;
+    st.timerId = setTimeout(sendLiveFrame, delayMs);
   }
 
   async function refreshDevices() {
@@ -183,62 +383,82 @@ export default function (component) {
     }
   }
 
-  async function startStream(useDeviceCycle = false) {
+  async function startLive(useDeviceCycle = false) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      statusEl.textContent = "Browser tidak mendukung akses kamera. Gunakan Chrome/Edge terbaru di localhost atau HTTPS.";
+      metaEl.textContent = "Browser tidak mendukung kamera.";
       return;
     }
 
     stopStream();
-    statusEl.textContent = `Membuka ${facingLabel(st.facing)} (tanpa mirror)...`;
+    metaEl.textContent = `Membuka Kamera ${facingShort(st.facing)}...`;
 
-    let constraints;
-    if (useDeviceCycle && st.devices.length > 1) {
-      const chosen = st.devices[st.deviceIndex % st.devices.length];
-      constraints = {
-        video: { deviceId: { exact: chosen.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      };
-    } else {
-      constraints = {
-        video: { facingMode: { ideal: st.facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      };
-    }
+    const constraints =
+      useDeviceCycle && st.devices.length > 1
+        ? {
+            video: {
+              deviceId: { exact: st.devices[st.deviceIndex % st.devices.length].deviceId },
+              width: { ideal: 960 },
+              height: { ideal: 540 },
+            },
+            audio: false,
+          }
+        : {
+            video: {
+              facingMode: { ideal: st.facing },
+              width: { ideal: 960 },
+              height: { ideal: 540 },
+            },
+            audio: false,
+          };
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       st.stream = stream;
+      st.live = true;
+      st.inFlight = false;
       videoEl.srcObject = stream;
       stageEl.hidden = false;
-      btnCapture.disabled = false;
-      btnToggle.textContent = "Tutup Kamera";
+      updateButtons();
       await refreshDevices();
-
-      const track = stream.getVideoTracks()[0];
-      const trackLabel = track && track.label ? ` | ${track.label}` : "";
-      statusEl.textContent = `Aktif: ${facingLabel(st.facing)} (tanpa mirror)${trackLabel}`;
+      metaEl.textContent = `LIVE | ${facingShort(st.facing)} | 0.0 FPS`;
+      scheduleNextFrame(350);
     } catch (err) {
       stopStream();
       const name = (err && err.name) || "";
       if (name === "NotAllowedError") {
-        statusEl.textContent = "Izin kamera ditolak browser. Aktifkan izin kamera pada ikon gembok address bar lalu coba lagi.";
+        metaEl.textContent = "Izin kamera ditolak browser.";
       } else if (name === "NotFoundError") {
-        statusEl.textContent = "Perangkat kamera tidak ditemukan.";
+        metaEl.textContent = "Kamera tidak ditemukan.";
       } else if (name === "NotReadableError") {
-        statusEl.textContent = "Kamera sedang dipakai aplikasi lain (atau mode OpenCV masih aktif).";
+        metaEl.textContent = "Kamera sedang dipakai aplikasi lain.";
       } else {
-        statusEl.textContent = `Gagal membuka kamera: ${err && err.message ? err.message : name}`;
+        metaEl.textContent = `Gagal membuka kamera (${name || "error"}).`;
       }
     }
   }
 
-  btnToggle.onclick = () => {
-    if (st.stream) {
+  // Receive latest detection overlay from Python rerun without restarting video stream.
+  if (data && data.ack_ts && data.ack_ts > st.lastAck) {
+    st.lastAck = data.ack_ts;
+    st.inFlight = false;
+    const elapsed = Math.max(1, Date.now() - st.lastSentAt);
+    const instFps = 1000 / elapsed;
+    st.fps = st.fps === 0 ? instFps : st.fps * 0.7 + instFps * 0.3;
+    if (st.live) {
+      drawOverlay(data.overlay || []);
+      metaEl.textContent = `LIVE | ${facingShort(st.facing)} | ${st.fps.toFixed(1)} FPS`;
+      scheduleNextFrame(120);
+    }
+  }
+
+  updateButtons();
+
+  btnLive.onclick = () => {
+    if (st.live) {
       stopStream();
-      statusEl.textContent = `Kamera ditutup. Mode terpilih: ${facingLabel(st.facing)} (tanpa mirror).`;
+      metaEl.textContent = `Siaga | ${facingShort(st.facing)}`;
     } else {
-      startStream(false);
+      startLive(false);
     }
   };
 
@@ -250,30 +470,25 @@ export default function (component) {
       st.deviceIndex = (st.deviceIndex + 1) % st.devices.length;
       cycleByDevice = true;
     }
-    if (st.stream) {
-      await startStream(cycleByDevice);
+    updateButtons();
+    if (st.live) {
+      await startLive(cycleByDevice);
     } else {
-      statusEl.textContent = `Mode terpilih: ${facingLabel(st.facing)} (tanpa mirror). Klik Buka Kamera Browser untuk memulai.`;
+      metaEl.textContent = `Siaga | ${facingShort(st.facing)}`;
     }
   };
 
-  btnCapture.onclick = () => {
-    if (!st.stream || !videoEl.videoWidth || !videoEl.videoHeight) return;
-    const canvas = document.createElement("canvas");
-    canvas.width = videoEl.videoWidth;
-    canvas.height = videoEl.videoHeight;
-    const ctx = canvas.getContext("2d");
-    // Identity transform guarantees zero horizontal flip on captured frames.
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
-    const b64 = dataUrl.split(",")[1] || "";
-    statusEl.textContent = `Foto diambil dari ${facingLabel(st.facing)} (${canvas.width}x${canvas.height}, tanpa mirror). Menjalankan deteksi...`;
-    setTriggerValue("capture", {
-      image_b64: b64,
-      facing: facingLabel(st.facing),
-      width: canvas.width,
-      height: canvas.height,
+  btnSnap.onclick = () => {
+    const snap = captureBase64(1280, 0.92);
+    if (!snap || !snap.b64) return;
+    stopStream();
+    metaEl.textContent = `Foto diambil (${facingShort(st.facing)})`;
+    setTriggerValue("frame", {
+      kind: "snapshot",
+      image_b64: snap.b64,
+      facing: `Kamera ${facingShort(st.facing)}`,
+      width: snap.w,
+      height: snap.h,
       ts: Date.now(),
     });
   };
@@ -286,9 +501,9 @@ export default function (component) {
 
 
 @st.cache_resource
-def _get_browser_camera_component():
+def _get_live_browser_camera_component():
     return st.components.v2.component(
-        "road_unmirrored_browser_camera",
+        "road_live_browser_camera",
         html=_CAMERA_HTML,
         css=_CAMERA_CSS,
         js=_CAMERA_JS,
@@ -296,23 +511,84 @@ def _get_browser_camera_component():
     )
 
 
-def render_browser_camera(
+def build_overlay_payload(
+    detections: list[dict[str, Any]],
+    frame_w: int,
+    frame_h: int,
+    shape_mode: str,
+) -> list[dict[str, Any]]:
+    """Serialize normalized [0..1] polygons or boxes so the canvas aligns on any phone aspect ratio."""
+    safe_w = max(int(frame_w), 1)
+    safe_h = max(int(frame_h), 1)
+    use_poly = shape_mode == "Bentuk Organik"
+    payload: list[dict[str, Any]] = []
+
+    for det in detections:
+        cls_name = det["class_name"]
+        color = CLASS_HEX_COLORS.get(cls_name, "#0F5C5E")
+        label = f"{cls_name} {det['confidence']:.2f}"
+        polys_raw = det.get("mask_polygons") if use_poly else None
+
+        if polys_raw:
+            norm_polys = []
+            for poly in polys_raw:
+                pts = np.asarray(poly, dtype=np.float32)
+                if len(pts) < 3:
+                    continue
+                norm_polys.append(
+                    [[round(float(x / safe_w), 4), round(float(y / safe_h), 4)] for x, y in pts]
+                )
+            if norm_polys:
+                payload.append({"mode": "poly", "polys": norm_polys, "color": color, "label": label})
+                continue
+
+        x1, y1, x2, y2 = det["bbox"]
+        payload.append(
+            {
+                "mode": "bbox",
+                "bbox": [
+                    round(x1 / safe_w, 4),
+                    round(y1 / safe_h, 4),
+                    round(x2 / safe_w, 4),
+                    round(y2 / safe_h, 4),
+                ],
+                "color": color,
+                "label": label,
+            }
+        )
+    return payload
+
+
+def render_live_browser_camera(
     *,
     key: str,
     theme_mode: str = "Terang",
-) -> tuple[bytes, str, int] | None:
-    """Render un-mirrored front/back browser camera and return (jpeg_bytes, facing_label, ts)."""
-    component = _get_browser_camera_component()
+    overlay: list[dict[str, Any]] | None = None,
+    ack_ts: int = 0,
+) -> dict[str, Any] | None:
+    """Render real-time un-mirrored front/back mobile camera and return decoded frame payload."""
+    component = _get_live_browser_camera_component()
     result = component(
-        data={"theme": theme_mode},
+        data={
+            "theme": theme_mode,
+            "overlay": overlay or [],
+            "ack_ts": int(ack_ts),
+        },
         key=key,
-        on_capture_change=lambda: None,
+        on_frame_change=lambda: None,
     )
-    payload: Any = getattr(result, "capture", None)
+    payload: Any = getattr(result, "frame", None)
     if not isinstance(payload, dict) or not payload.get("image_b64"):
         return None
     try:
         jpeg_bytes = base64.b64decode(payload["image_b64"])
     except Exception:
         return None
-    return (jpeg_bytes, str(payload.get("facing", "Kamera Browser")), int(payload.get("ts", 0)))
+    return {
+        "kind": str(payload.get("kind", "live")),
+        "bytes": jpeg_bytes,
+        "facing": str(payload.get("facing", "Kamera Belakang")),
+        "width": int(payload.get("width", 0)),
+        "height": int(payload.get("height", 0)),
+        "ts": int(payload.get("ts", 0)),
+    }

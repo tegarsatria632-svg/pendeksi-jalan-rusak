@@ -25,7 +25,7 @@ _GPS_HTML = """
       <path d="M12 2v3M12 19v3M2 12h3M19 12h3"></path>
       <circle cx="12" cy="12" r="7"></circle>
     </svg>
-    <span id="gps-label">Gunakan GPS perangkat</span>
+    <span id="gps-label">GPS Perangkat</span>
   </button>
   <span id="gps-msg" class="gps-msg" aria-live="polite"></span>
 </div>
@@ -102,7 +102,7 @@ export default function (component) {
   wrap.style.setProperty("--gps-hover", isDark ? "#163A3D" : "#E0F2F1");
   wrap.style.setProperty("--gps-muted", isDark ? "#A7B2BA" : "#4B5563");
 
-  const baseLabel = (data && data.label) || "Gunakan GPS perangkat";
+  const baseLabel = (data && data.label) || "GPS Perangkat";
   if (!btn.disabled) {
     labelEl.textContent = baseLabel;
   }
@@ -165,7 +165,7 @@ def render_device_gps_button(
     *,
     key: str,
     theme_mode: str = "Terang",
-    label: str = "Gunakan GPS perangkat",
+    label: str = "GPS Perangkat",
 ) -> dict[str, Any] | None:
     """Render browser geolocation button and return latest trigger payload."""
     component = _get_device_gps_component()
